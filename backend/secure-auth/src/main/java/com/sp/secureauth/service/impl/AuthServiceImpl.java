@@ -215,6 +215,33 @@ public class AuthServiceImpl implements AuthService {
         revokeAccessToken(accessToken);
     }
 
+    @Override
+    @Transactional
+    public void resendVerificationEmail(ResendVerificationRequest request) {
+
+        User user = userRepository.findByEmail(request.getEmail())
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+
+        if (user.isEnabled()) {
+            throw new IllegalArgumentException("Email is already verified");
+        }
+
+        emailVerificationService.deleteExistingToken(user.getId());
+
+        EmailVerificationToken verificationToken =
+                emailVerificationService.generateToken(user);
+
+        String token = verificationToken.getToken();
+
+        String verificationLink =
+                "http://localhost:8080/api/v1/auth/verify-email?token=" + token;
+
+        emailSendingService.sendVerificationEmail(
+                user.getEmail(),
+                verificationLink
+        );
+    }
+
     private void revokeAccessToken(String token) {
         RevokedToken revokedToken = new RevokedToken();
         revokedToken.setToken(token);

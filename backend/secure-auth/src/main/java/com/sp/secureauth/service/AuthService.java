@@ -7,4 +7,5 @@ public interface AuthService {
     LoginResponse login(LoginRequest request);
     RefreshTokenResponse refreshToken(RefreshTokenRequest request);
     void logout(RefreshTokenRequest request, String accessToken);
+    void resendVerificationEmail(ResendVerificationRequest request);
 }

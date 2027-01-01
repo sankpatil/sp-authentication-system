@@ -72,4 +72,9 @@ public class EmailVerificationService {
         tokenRepository.delete(verificationToken);
     }
 
+    public void deleteExistingToken(Long userId) {
+        tokenRepository.deleteByUserId(userId);
+        tokenRepository.flush();
+    }
+
 }

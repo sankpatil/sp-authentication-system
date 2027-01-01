@@ -6,6 +6,7 @@ import com.sp.secureauth.dto.LoginResponse;
 import com.sp.secureauth.dto.RefreshTokenRequest;
 import com.sp.secureauth.dto.RefreshTokenResponse;
 import com.sp.secureauth.dto.RegisterRequest;
+import com.sp.secureauth.dto.ResendVerificationRequest;
 import com.sp.secureauth.entity.User;
 import com.sp.secureauth.repository.UserRepository;
 import com.sp.secureauth.service.AuthService;
@@ -66,6 +67,16 @@ public class AuthController {
         emailVerificationService.verifyEmail(token);
 
         return ResponseEntity.ok("Email verified successfully");
+    }
+    @PostMapping("/resend-verification")
+    public ResponseEntity<String> resendVerificationEmail(
+            @Valid @RequestBody ResendVerificationRequest request) {
+
+        authService.resendVerificationEmail(request);
+
+        return ResponseEntity.ok(
+                "Verification email sent successfully"
+        );
     }
     @GetMapping("/me")
     public ResponseEntity<?> getCurrentUser(Authentication authentication) {
