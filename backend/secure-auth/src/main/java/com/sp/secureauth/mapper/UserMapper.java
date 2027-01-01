@@ -20,6 +20,8 @@ public interface UserMapper {
     AuthResponse toAuthResponse(User user);
 
     @Mapping(target = "message", constant = "Login successful")
+    @Mapping(target = "accessToken", ignore = true)
+    @Mapping(target = "refreshToken", ignore = true)
     LoginResponse toLoginResponse(User user);
 
 }

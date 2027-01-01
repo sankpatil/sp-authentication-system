@@ -1,90 +1,78 @@
 package com.sp.secureauth.exception;
 
-import com.sp.secureauth.dto.ErrorResponse;
+import com.sp.secureauth.dto.response.ErrorResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-import java.time.LocalDateTime;
-import java.util.Map;
-import java.util.stream.Collectors;
+import java.time.Instant;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ErrorResponse> handleIllegalArgument(
-            IllegalArgumentException ex) {
-
-        ErrorResponse response = new ErrorResponse(
-                ex.getMessage(),
-                HttpStatus.CONFLICT.value(),
-                LocalDateTime.now(),
-                null
-        );
+            IllegalArgumentException ex,
+            HttpServletRequest request) {
 
         return ResponseEntity
                 .status(HttpStatus.CONFLICT)
-                .body(response);
+                .body(buildResponse(HttpStatus.CONFLICT, ex.getMessage(), request));
     }
 
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<ErrorResponse> handleBadCredentials(
-            BadCredentialsException exception) {
+            BadCredentialsException ex,
+            HttpServletRequest request) {
 
-        ErrorResponse errorResponse = new ErrorResponse(
-                "Invalid email or password",
-                HttpStatus.UNAUTHORIZED.value(),
-                LocalDateTime.now(),
-                null
-        );
-
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                .body(errorResponse);
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .body(buildResponse(HttpStatus.UNAUTHORIZED, ex.getMessage(), request));
     }
 
     @ExceptionHandler(DisabledException.class)
     public ResponseEntity<ErrorResponse> handleDisabledAccount(
-            DisabledException exception) {
+            DisabledException ex,
+            HttpServletRequest request) {
 
-        ErrorResponse errorResponse = new ErrorResponse(
-                "Your account is disabled",
-                HttpStatus.UNAUTHORIZED.value(),
-                LocalDateTime.now(),
-                null
-        );
-
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                .body(errorResponse);
+        return ResponseEntity
+                .status(HttpStatus.UNAUTHORIZED)
+                .body(buildResponse(HttpStatus.UNAUTHORIZED, "Your account is disabled", request));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ErrorResponse> handleValidation(
-            MethodArgumentNotValidException ex) {
+            MethodArgumentNotValidException ex,
+            HttpServletRequest request) {
 
-        Map<String, String> errors = ex.getBindingResult()
+        String message = ex.getBindingResult()
                 .getFieldErrors()
                 .stream()
-                .collect(Collectors.toMap(
-                        error -> error.getField(),
-                        error -> error.getDefaultMessage(),
-                        (first, second) -> first
-                ));
-
-        ErrorResponse response = new ErrorResponse(
-                "Validation failed",
-                HttpStatus.BAD_REQUEST.value(),
-                LocalDateTime.now(),
-                errors
-        );
+                .map(error -> error.getDefaultMessage())
+                .findFirst()
+                .orElse("Validation failed");
 
         return ResponseEntity
                 .badRequest()
-                .body(response);
+                .body(buildResponse(HttpStatus.BAD_REQUEST, message, request));
+    }
+
+    private ErrorResponse buildResponse(
+            HttpStatus status,
+            String message,
+            HttpServletRequest request) {
+
+        return new ErrorResponse(
+                Instant.now(),
+                status.value(),
+                status.getReasonPhrase(),
+                message,
+                request.getRequestURI()
+        );
     }
 }

@@ -10,4 +10,5 @@ class SecureAuthApplicationTests {
     void contextLoads() {
     }
 
+
 }

@@ -35,7 +35,7 @@ public class User {
     private UserRole role;
 
     @Column(nullable = false)
-    private boolean enabled = true;
+    private boolean enabled = false;
 
     @CreationTimestamp
     private LocalDateTime createdAt;
