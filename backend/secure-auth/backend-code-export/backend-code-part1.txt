@@ -1,0 +1,486 @@
+===== FILE: src/main/java/com/sp/secureauth/SecureAuthApplication.java =====
+package com.sp.secureauth;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication
+@EnableScheduling
+public class SecureAuthApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(SecureAuthApplication.class, args);
+    }
+
+}
+
+===== FILE: src/main/java/com/sp/secureauth/config/JwtProperties.java =====
+package com.sp.secureauth.config;
+
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@Getter
+@Setter
+@ConfigurationProperties(prefix = "jwt")
+public class JwtProperties {
+
+    private String secret;
+
+    private long accessTokenExpiration;
+
+    private long refreshTokenExpiration;
+}
+===== FILE: src/main/java/com/sp/secureauth/config/SecurityConfig.java =====
+package com.sp.secureauth.config;
+
+import com.sp.secureauth.security.CustomAccessDeniedHandler;
+import com.sp.secureauth.security.CustomOAuth2UserService;
+import com.sp.secureauth.security.CustomUserDetailsService;
+import com.sp.secureauth.security.JwtAuthenticationFilter;
+import com.sp.secureauth.security.OAuth2SuccessHandler;
+import com.sp.secureauth.service.CustomAuthenticationEntryPoint;
+import lombok.RequiredArgsConstructor;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.AuthenticationProvider;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+import java.util.Arrays;
+import java.util.List;
+
+@Configuration
+@RequiredArgsConstructor
+@EnableConfigurationProperties(JwtProperties.class)
+public class SecurityConfig {
+private final CustomUserDetailsService customUserDetailsService;
+private final JwtAuthenticationFilter  jwtAuthenticationFilter;
+    private final CustomAuthenticationEntryPoint authenticationEntryPoint;
+    private final CustomAccessDeniedHandler customAccessDeniedHandler;
+    private final OAuth2SuccessHandler oauth2SuccessHandler;
+    private final ObjectProvider<CustomOAuth2UserService> customOAuth2UserService;
+
+    @Value("${app.cors.allowed-origins}")
+    private String allowedOrigins;
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+
+    @Bean
+    public AuthenticationProvider authenticationProvider() {
+        DaoAuthenticationProvider daoAuthenticationProvider = new DaoAuthenticationProvider(customUserDetailsService);
+        daoAuthenticationProvider.setPasswordEncoder(passwordEncoder());
+        return daoAuthenticationProvider;
+    }
+
+    @Bean
+    public AuthenticationManager authenticationManager(
+            AuthenticationConfiguration configuration) throws Exception {
+
+        return configuration.getAuthenticationManager();
+    }
+    @Bean
+    public FilterRegistrationBean<JwtAuthenticationFilter> jwtFilterRegistration(
+            JwtAuthenticationFilter filter) {
+
+        FilterRegistrationBean<JwtAuthenticationFilter> registration =
+                new FilterRegistrationBean<>(filter);
+
+        registration.setEnabled(false);
+
+        return registration;
+    }
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource() {
+
+        CorsConfiguration configuration = new CorsConfiguration();
+        configuration.setAllowedOrigins(
+                Arrays.asList(allowedOrigins.split(","))
+        );
+        configuration.setAllowedMethods(
+                List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+        );
+        configuration.setAllowedHeaders(List.of("*"));
+        configuration.setAllowCredentials(true);
+        configuration.setMaxAge(3600L);
+
+        UrlBasedCorsConfigurationSource source =
+                new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", configuration);
+
+        return source;
+    }
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        http.csrf(csrf -> csrf.disable())
+                .cors(cors -> cors.configurationSource(corsConfigurationSource()))
+                .sessionManagement(session ->
+                        session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .oauth2Login(oauth2 -> oauth2
+                        .userInfoEndpoint(userInfo ->
+                                userInfo.oidcUserService(customOAuth2UserService.getObject())
+                        )
+                        .successHandler(oauth2SuccessHandler)
+                )
+                .authenticationProvider(authenticationProvider())
+                .addFilterBefore(
+                        jwtAuthenticationFilter,
+                        UsernamePasswordAuthenticationFilter.class
+                )
+                .exceptionHandling(exception -> exception
+                        .authenticationEntryPoint(authenticationEntryPoint)
+                        .accessDeniedHandler(customAccessDeniedHandler)
+                )
+                .authorizeHttpRequests(auth -> auth
+
+                        .requestMatchers(
+                                "/api/v1/auth/register",
+                                "/api/v1/auth/login",
+                                "/api/v1/auth/resend-verification",
+                                "/api/v1/auth/forgot-password",
+                                "/api/v1/auth/reset-password",
+                                "/api/v1/auth/oauth2/exchange",
+                                "/api/v1/health"
+                        ).permitAll()
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/auth/resend-verification"
+                        ).permitAll()
+                        .requestMatchers("/api/v1/admin/**")
+                        .hasRole("ADMIN")
+
+
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/auth/verify-email",
+                                "/api/v1/auth/reset-password"
+                        ).permitAll()
+                        .requestMatchers("/api/v1/users/**")
+                        .hasAnyRole("USER", "ADMIN")
+
+                        .anyRequest().authenticated()
+                );
+
+
+
+        return http.build();
+    }
+
+
+}
+
+===== FILE: src/main/java/com/sp/secureauth/controller/AdminAccessController.java =====
+package com.sp.secureauth.controller;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/admin")
+public class AdminAccessController {
+
+    @GetMapping("/access-check")
+    public String checkAdminAccess() {
+        return "Admin access granted";
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/controller/AuthController.java =====
+package com.sp.secureauth.controller;
+
+import com.sp.secureauth.dto.response.AuthResponse;
+import com.sp.secureauth.dto.request.ForgotPasswordRequest;
+import com.sp.secureauth.dto.request.LoginRequest;
+import com.sp.secureauth.dto.request.OAuth2ExchangeRequest;
+import com.sp.secureauth.dto.request.ResetPasswordRequest;
+import com.sp.secureauth.dto.response.LoginResponse;
+import com.sp.secureauth.dto.response.RefreshTokenResponse;
+import com.sp.secureauth.dto.response.UserProfileResponse;
+import com.sp.secureauth.dto.request.RefreshTokenRequest;
+import com.sp.secureauth.dto.request.RegisterRequest;
+import com.sp.secureauth.dto.request.ResendVerificationRequest;
+import com.sp.secureauth.service.AuthCodeService;
+import com.sp.secureauth.service.AuthService;
+import com.sp.secureauth.service.EmailVerificationService;
+import com.sp.secureauth.service.UserService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/auth")
+@RequiredArgsConstructor
+public class AuthController {
+
+    private final AuthService authService;
+    private final EmailVerificationService emailVerificationService;
+    private final AuthCodeService authCodeService;
+    private final UserService userService;
+    @PostMapping("/register")
+    public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest registerRequest) {
+        AuthResponse authResponse = authService.register(registerRequest);
+        return ResponseEntity.status(HttpStatus.CREATED).body(authResponse);
+    }
+    @PostMapping("/login")
+    public ResponseEntity<LoginResponse> login(
+            @Valid @RequestBody LoginRequest request) {
+
+        return ResponseEntity.ok(authService.login(request));
+    }
+    @PostMapping("/refresh")
+    public ResponseEntity<RefreshTokenResponse> refreshToken(
+            @Valid @RequestBody RefreshTokenRequest request) {
+
+        return ResponseEntity.ok(authService.refreshToken(request));
+    }
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(
+            @RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody RefreshTokenRequest request) {
+
+        if (!authorization.startsWith("Bearer ")) {
+            throw new BadCredentialsException("Invalid authorization header");
+        }
+
+        String accessToken = authorization.substring(7);
+
+        authService.logout(request, accessToken);
+
+        return ResponseEntity.noContent().build();
+    }
+    @GetMapping("/verify-email")
+    public ResponseEntity<String> verifyEmail(
+            @RequestParam String token) {
+
+        emailVerificationService.verifyEmail(token);
+
+        return ResponseEntity.ok("Email verified successfully");
+    }
+    @PostMapping("/resend-verification")
+    public ResponseEntity<String> resendVerificationEmail(
+            @Valid @RequestBody ResendVerificationRequest request) {
+
+        authService.resendVerificationEmail(request);
+
+        return ResponseEntity.ok(
+                "Verification email sent successfully"
+        );
+    }
+    @PostMapping("/forgot-password")
+    public ResponseEntity<String> forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest request) {
+
+        authService.forgotPassword(request);
+
+        return ResponseEntity.ok(
+                "If the email is registered, a password reset link will be sent."
+        );
+    }
+    @GetMapping("/reset-password")
+    public ResponseEntity<String> validateResetToken(
+            @RequestParam String token) {
+
+        authService.validateResetToken(token);
+
+        return ResponseEntity.ok(
+                "Password reset token is valid. You can now reset your password."
+        );
+    }
+    @PostMapping("/reset-password")
+    public ResponseEntity<String> resetPassword(
+            @Valid @RequestBody ResetPasswordRequest request) {
+
+        authService.resetPassword(request);
+
+        return ResponseEntity.ok("Password reset successful");
+    }
+    @PostMapping("/oauth2/exchange")
+    public ResponseEntity<LoginResponse> exchangeOAuth2Code(
+            @Valid @RequestBody OAuth2ExchangeRequest request) {
+
+        return ResponseEntity.ok(
+                authCodeService.exchangeAuthCode(request.code())
+        );
+    }
+    @GetMapping("/me")
+    public UserProfileResponse getCurrentUser(
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        return userService.getCurrentUserProfile(
+                userDetails.getUsername()
+        );
+    }
+
+}
+
+===== FILE: src/main/java/com/sp/secureauth/controller/HealthController.java =====
+package com.sp.secureauth.controller;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+
+@RequestMapping("/api/v1/health")
+public class HealthController {
+
+    @GetMapping
+    public String healthCheck() {
+        return "SP Secure Auth Backend is Running!";
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/controller/UserController.java =====
+package com.sp.secureauth.controller;
+
+import com.sp.secureauth.dto.request.ChangePasswordRequest;
+import com.sp.secureauth.dto.request.UpdateProfileRequest;
+import com.sp.secureauth.dto.response.UserProfileResponse;
+import com.sp.secureauth.service.UserService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/users")
+@RequiredArgsConstructor
+public class UserController {
+
+    private final UserService userService;
+
+    @GetMapping("/me")
+    public UserProfileResponse getCurrentUserProfile(
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        return userService.getCurrentUserProfile(
+                userDetails.getUsername()
+        );
+    }
+
+    @PutMapping("/me")
+    public ResponseEntity<UserProfileResponse> updateCurrentUserProfile(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @Valid @RequestBody UpdateProfileRequest request
+    ) {
+        return ResponseEntity.ok(
+                userService.updateCurrentUserProfile(
+                        userDetails.getUsername(),
+                        request
+                )
+        );
+    }
+
+    @PutMapping("/me/password")
+    public ResponseEntity<Void> changePassword(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @Valid @RequestBody ChangePasswordRequest request
+    ) {
+        userService.changePassword(
+                userDetails.getUsername(),
+                request
+        );
+
+        return ResponseEntity.noContent().build();
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/dto/request/ChangePasswordRequest.java =====
+package com.sp.secureauth.dto.request;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+public record ChangePasswordRequest(
+
+        @NotBlank(message = "Current password is required")
+        String currentPassword,
+
+        @NotBlank(message = "New password is required")
+        @Size(min = 8, max = 100,
+              message = "New password must be between 8 and 100 characters")
+        String newPassword
+
+) {
+}
+
+===== FILE: src/main/java/com/sp/secureauth/dto/request/ForgotPasswordRequest.java =====
+package com.sp.secureauth.dto.request;
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+
+public record ForgotPasswordRequest(
+
+        @NotBlank(message = "Email is required")
+        @Email(message = "Please enter a valid email")
+        String email
+
+) {
+}
+
+===== FILE: src/main/java/com/sp/secureauth/dto/request/LoginRequest.java =====
+package com.sp.secureauth.dto.request;
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Setter
+public class LoginRequest {
+
+    @NotBlank(message = "Email is required")
+    @Email(message = "Please provide a valid email address")
+    private String email;
+
+    @NotBlank(message = "Password is required")
+    private String password;
+}
+===== FILE: src/main/java/com/sp/secureauth/dto/request/OAuth2ExchangeRequest.java =====
+package com.sp.secureauth.dto.request;
+
+import jakarta.validation.constraints.NotBlank;
+
+public record OAuth2ExchangeRequest(
+
+        @NotBlank(message = "Authorization code is required")
+        String code
+
+) {
+}
+

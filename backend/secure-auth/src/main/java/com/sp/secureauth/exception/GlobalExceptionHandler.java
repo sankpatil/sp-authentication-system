@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import java.time.Instant;
 
+
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -44,7 +45,7 @@ public class GlobalExceptionHandler {
 
         return ResponseEntity
                 .status(HttpStatus.UNAUTHORIZED)
-                .body(buildResponse(HttpStatus.UNAUTHORIZED, "Your account is disabled", request));
+                .body(buildResponse(HttpStatus.UNAUTHORIZED, "Your Account is disabled", request));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

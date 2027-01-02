@@ -1,0 +1,558 @@
+===== FILE: src/main/java/com/sp/secureauth/repository/RefreshTokenRepository.java =====
+package com.sp.secureauth.repository;
+
+import com.sp.secureauth.entity.RefreshToken;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
+public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long> {
+
+    Optional<RefreshToken> findByToken(String token);
+    void deleteAllByUserId(Long userId);
+    Optional<RefreshToken> findByTokenAndRevokedFalse(String token);
+    int deleteByExpiryDateBefore(LocalDateTime expiryDate);
+    int deleteByRevokedTrue();
+    List<RefreshToken> findAllByUserIdAndRevokedFalse(Long userId);
+}
+
+===== FILE: src/main/java/com/sp/secureauth/repository/RevokedTokenRepository.java =====
+package com.sp.secureauth.repository;
+
+import com.sp.secureauth.entity.RevokedToken;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.time.Instant;
+
+public interface RevokedTokenRepository
+        extends JpaRepository<RevokedToken, Long> {
+
+    boolean existsByToken(String token);
+    int deleteByExpiryDateBefore(Instant expiryDate);
+}
+
+===== FILE: src/main/java/com/sp/secureauth/repository/UserRepository.java =====
+package com.sp.secureauth.repository;
+
+import com.sp.secureauth.entity.User;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.Optional;
+
+
+public interface UserRepository extends JpaRepository<User, Long> {
+
+Optional<User> findByEmail(String email);
+
+boolean existsByEmail(String email);
+}
+===== FILE: src/main/java/com/sp/secureauth/security/CustomAccessDeniedHandler.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.dto.response.ErrorResponse;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
+import java.time.Instant;
+
+@Component
+@RequiredArgsConstructor
+public class CustomAccessDeniedHandler implements AccessDeniedHandler {
+
+    private final ObjectMapper objectMapper;
+
+    @Override
+    public void handle(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            AccessDeniedException accessDeniedException)
+            throws IOException, ServletException {
+
+        ErrorResponse errorResponse = new ErrorResponse(
+                Instant.now(),
+                HttpStatus.FORBIDDEN.value(),
+                HttpStatus.FORBIDDEN.getReasonPhrase(),
+                "You do not have permission to access this resource",
+                request.getRequestURI()
+        );
+
+        response.setStatus(HttpStatus.FORBIDDEN.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+
+        objectMapper.writeValue(
+                response.getOutputStream(),
+                errorResponse
+        );
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/security/CustomOAuth2UserService.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.entity.User;
+import com.sp.secureauth.enums.UserRole;
+import com.sp.secureauth.repository.UserRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserService;
+import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserRequest;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2Error;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.stereotype.Service;
+
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class CustomOAuth2UserService extends OidcUserService {
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+
+    @Override
+    public OidcUser loadUser(OidcUserRequest userRequest)
+            throws OAuth2AuthenticationException {
+
+        OidcUser oidcUser = super.loadUser(userRequest);
+
+        String email = oidcUser.getAttribute("email");
+        String fullName = oidcUser.getAttribute("name");
+
+        if (email == null || email.isBlank()) {
+            throw new OAuth2AuthenticationException(
+                    new OAuth2Error("email_not_found"),
+                    "Google account email not available"
+            );
+        }
+
+        if (userRepository.existsByEmail(email)) {
+            log.info("OAuth2 existing user: {}", email);
+        } else {
+            User user = new User();
+
+            user.setFullName(
+                    fullName != null && !fullName.isBlank()
+                            ? fullName
+                            : email
+            );
+
+            user.setEmail(email);
+
+            // Generate an unusable random password
+            user.setPassword(
+                    passwordEncoder.encode(UUID.randomUUID().toString())
+            );
+
+            user.setRole(UserRole.USER);
+            user.setEnabled(true);
+
+            userRepository.save(user);
+
+            log.info("New Google user saved: {}", email);
+        }
+
+        return oidcUser;
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/security/CustomUserDetails.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.entity.User;
+import lombok.Getter;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
+
+import java.util.Collection;
+
+@Getter
+public class CustomUserDetails implements UserDetails {
+
+    private final User user;
+
+    public CustomUserDetails(User user) {
+        this.user = user;
+    }
+
+    @Override
+    public Collection<? extends GrantedAuthority> getAuthorities() {
+        return user.getRole() == null
+                ? java.util.List.of()
+                : java.util.List.of(
+                        new org.springframework.security.core.authority
+                                .SimpleGrantedAuthority("ROLE_" + user.getRole().name()));
+    }
+
+    @Override
+    public String getPassword() {
+        return user.getPassword();
+    }
+
+    @Override
+    public String getUsername() {
+        return user.getEmail();
+    }
+
+    @Override
+    public boolean isEnabled() {
+        return user.isEnabled();
+    }
+
+    public int getTokenVersion() {
+        return user.getTokenVersion() == null ? 0 : user.getTokenVersion();
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/security/CustomUserDetailsService.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.entity.User;
+import com.sp.secureauth.repository.UserRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.stereotype.Service;
+
+@Service
+@RequiredArgsConstructor
+public class CustomUserDetailsService implements UserDetailsService {
+
+    private final UserRepository userRepository;
+
+    @Override
+    public UserDetails loadUserByUsername(String email)
+            throws UsernameNotFoundException {
+
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() -> new UsernameNotFoundException(
+                        "User not found with email" + email));
+
+        return new CustomUserDetails(user);
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/security/JwtAuthenticationFilter.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.repository.RevokedTokenRepository;
+import io.jsonwebtoken.JwtException;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.io.IOException;
+
+@Component
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
+
+    private final JwtService jwtService;
+    private final UserDetailsService userDetailsService;
+    private final RevokedTokenRepository revokedTokenRepository;
+
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            UserDetailsService userDetailsService,
+            RevokedTokenRepository revokedTokenRepository) {
+
+        this.jwtService = jwtService;
+        this.userDetailsService = userDetailsService;
+        this.revokedTokenRepository = revokedTokenRepository;
+    }
+
+    @Override
+    protected void doFilterInternal(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            FilterChain filterChain)
+            throws ServletException, IOException {
+
+        final String authHeader = request.getHeader("Authorization");
+
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        final String jwt = authHeader.substring(7);
+
+        if (revokedTokenRepository.existsByToken(jwt)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        try {
+            final String email = jwtService.extractEmail(jwt);
+
+            if (email != null &&
+                    SecurityContextHolder.getContext().getAuthentication() == null) {
+
+                UserDetails userDetails =
+                        userDetailsService.loadUserByUsername(email);
+
+                if (jwtService.isTokenValid(jwt, userDetails)) {
+
+                    UsernamePasswordAuthenticationToken authentication =
+                            new UsernamePasswordAuthenticationToken(
+                                    userDetails,
+                                    null,
+                                    userDetails.getAuthorities()
+                            );
+
+                    authentication.setDetails(
+                            new WebAuthenticationDetailsSource()
+                                    .buildDetails(request)
+                    );
+
+                    SecurityContextHolder.getContext()
+                            .setAuthentication(authentication);
+                }
+            }
+
+        } catch (JwtException | IllegalArgumentException |
+                 AuthenticationException exception) {
+
+            SecurityContextHolder.clearContext();
+        }
+
+        filterChain.doFilter(request, response);
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/security/JwtService.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.config.JwtProperties;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.stereotype.Service;
+
+import javax.crypto.SecretKey;
+import java.util.Date;
+import java.util.function.Function;
+
+@Service
+@RequiredArgsConstructor
+public class JwtService {
+    private final JwtProperties jwtProperties;
+
+    private SecretKey getSigningKey() {
+
+        byte[] keyBytes = io.jsonwebtoken.io.Decoders.BASE64
+                .decode(jwtProperties.getSecret());
+
+        return Keys.hmacShaKeyFor(keyBytes);
+    }
+    public String generateAccessToken(String email, int tokenVersion) {
+
+        Date issuedAt = new Date();
+        Date expiration = new Date(
+                issuedAt.getTime() + jwtProperties.getAccessTokenExpiration()
+        );
+
+        return Jwts.builder()
+                .subject(email)
+                .claim("token_type", "access")
+                .claim("tv", tokenVersion)
+                .issuedAt(issuedAt)
+                .expiration(expiration)
+                .signWith(getSigningKey())
+                .compact();
+    }
+    public String generateRefreshToken(String email, int tokenVersion) {
+
+        Date issuedAt = new Date();
+
+        Date expiration = new Date(
+                issuedAt.getTime() + jwtProperties.getRefreshTokenExpiration()
+        );
+
+        return Jwts.builder()
+                .subject(email)
+                .claim("token_type", "refresh")
+                .claim("tv", tokenVersion)
+                .issuedAt(issuedAt)
+                .expiration(expiration)
+                .signWith(getSigningKey())
+                .compact();
+    }
+    public String extractTokenType(String token) {
+        return extractClaim(token,
+                claims -> claims.get("token_type", String.class));
+    }
+
+    private Claims extractAllClaims(String token) {
+
+        return Jwts.parser()
+                .verifyWith(getSigningKey())
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+    }
+
+    public <T> T extractClaim(
+            String token,
+            Function<Claims, T> claimsResolver) {
+
+        final Claims claims = extractAllClaims(token);
+
+        return claimsResolver.apply(claims);
+    }
+
+    public String extractEmail(String token) {
+
+        return extractClaim(token, Claims::getSubject);
+    }
+    public boolean isTokenValid(String token, UserDetails userDetails) {
+
+        final String email = extractEmail(token);
+
+        return email.equals(userDetails.getUsername())
+                && "access".equals(extractTokenType(token))
+                && isTokenVersionValid(token, userDetails)
+                && !isTokenExpired(token)
+                && userDetails.isEnabled();
+    }
+
+    private boolean isTokenVersionValid(
+            String token,
+            UserDetails userDetails) {
+
+        if (userDetails instanceof CustomUserDetails customUserDetails) {
+            Integer tokenVersion = extractClaim(
+                    token,
+                    claims -> claims.get("tv", Integer.class)
+            );
+
+            return java.util.Objects.equals(
+                    tokenVersion,
+                    customUserDetails.getTokenVersion()
+            );
+        }
+
+        return true;
+    }
+    private boolean isTokenExpired(String token) {
+
+        return extractExpiration(token).before(new Date());
+    }
+    public Date extractExpiration(String token) {
+
+        return extractClaim(token, Claims::getExpiration);
+    }
+    public boolean isRefreshTokenValid(
+            String token,
+            UserDetails userDetails) {
+
+        final String email = extractEmail(token);
+
+        return email.equals(userDetails.getUsername())
+                && "refresh".equals(extractTokenType(token))
+                && isTokenVersionValid(token, userDetails)
+                && !isTokenExpired(token)
+                && userDetails.isEnabled();
+    }
+}
+
+===== FILE: src/main/java/com/sp/secureauth/security/OAuth2SuccessHandler.java =====
+package com.sp.secureauth.security;
+
+import com.sp.secureauth.dto.response.LoginResponse;
+import com.sp.secureauth.service.AuthCodeService;
+import com.sp.secureauth.service.AuthService;
+import org.springframework.beans.factory.ObjectProvider;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
+import org.springframework.stereotype.Component;
+
+import java.io.IOException;
+
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class OAuth2SuccessHandler implements AuthenticationSuccessHandler {
+
+    private final ObjectProvider<AuthService> authService;
+    private final AuthCodeService authCodeService;
+
+    @Value("${app.frontend-url}")
+    private String frontendUrl;
+
+    @Override
+    public void onAuthenticationSuccess(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            Authentication authentication) throws IOException {
+
+        try {
+            String email = resolveEmail(authentication);
+
+            LoginResponse loginResponse =
+                    authService.getObject().oauth2Login(email);
+
+            String code = authCodeService.createAuthCode(loginResponse);
+
+            String redirectUrl = frontendUrl
+                    + "/auth/callback?code=" + code;
+
+            log.info("OAuth2 login successful for {}", email);
+
+            response.sendRedirect(redirectUrl);
+
+        } catch (Exception e) {
+            log.error("OAuth2 login failed", e);
+
+            response.sendRedirect(
+                    frontendUrl + "/auth/callback?error=login_failed"
+            );
+        }
+    }
+
+    private String resolveEmail(Authentication authentication) {
+
+        if (authentication.getPrincipal() instanceof OidcUser oidcUser) {
+            return oidcUser.getEmail();
+        }
+
+        if (authentication instanceof OAuth2AuthenticationToken token
+                && token.getPrincipal() instanceof OidcUser oidcUser) {
+            return oidcUser.getEmail();
+        }
+
+        throw new IllegalStateException("OAuth2 principal is not an OIDC user");
+    }
+}
+
