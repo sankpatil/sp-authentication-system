@@ -130,6 +130,9 @@ private final JwtAuthenticationFilter  jwtAuthenticationFilter;
                                 HttpMethod.POST,
                                 "/api/v1/auth/resend-verification"
                         ).permitAll()
+                        .requestMatchers(
+                                "/api/v1/auth/refresh"
+                        ).permitAll()
                         .requestMatchers("/api/v1/admin/**")
                         .hasRole("ADMIN")
 
