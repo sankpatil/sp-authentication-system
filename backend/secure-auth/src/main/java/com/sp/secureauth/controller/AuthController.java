@@ -1,25 +1,28 @@
 package com.sp.secureauth.controller;
 
-import com.sp.secureauth.dto.AuthResponse;
-import com.sp.secureauth.dto.LoginRequest;
-import com.sp.secureauth.dto.LoginResponse;
-import com.sp.secureauth.dto.RefreshTokenRequest;
-import com.sp.secureauth.dto.RefreshTokenResponse;
-import com.sp.secureauth.dto.RegisterRequest;
-import com.sp.secureauth.dto.ResendVerificationRequest;
-import com.sp.secureauth.entity.User;
-import com.sp.secureauth.repository.UserRepository;
+import com.sp.secureauth.dto.response.AuthResponse;
+import com.sp.secureauth.dto.request.ForgotPasswordRequest;
+import com.sp.secureauth.dto.request.LoginRequest;
+import com.sp.secureauth.dto.request.OAuth2ExchangeRequest;
+import com.sp.secureauth.dto.request.ResetPasswordRequest;
+import com.sp.secureauth.dto.response.LoginResponse;
+import com.sp.secureauth.dto.response.RefreshTokenResponse;
+import com.sp.secureauth.dto.response.UserProfileResponse;
+import com.sp.secureauth.dto.request.RefreshTokenRequest;
+import com.sp.secureauth.dto.request.RegisterRequest;
+import com.sp.secureauth.dto.request.ResendVerificationRequest;
+import com.sp.secureauth.service.AuthCodeService;
 import com.sp.secureauth.service.AuthService;
 import com.sp.secureauth.service.EmailVerificationService;
+import com.sp.secureauth.service.UserService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -28,6 +31,8 @@ public class AuthController {
 
     private final AuthService authService;
     private final EmailVerificationService emailVerificationService;
+    private final AuthCodeService authCodeService;
+    private final UserService userService;
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest registerRequest) {
         AuthResponse authResponse = authService.register(registerRequest);
@@ -78,14 +83,48 @@ public class AuthController {
                 "Verification email sent successfully"
         );
     }
-    @GetMapping("/me")
-    public ResponseEntity<?> getCurrentUser(Authentication authentication) {
+    @PostMapping("/forgot-password")
+    public ResponseEntity<String> forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest request) {
+
+        authService.forgotPassword(request);
 
         return ResponseEntity.ok(
-                Map.of(
-                        "email", authentication.getName(),
-                        "message", "Authenticated user retrieved successfully"
-                )
+                "If the email is registered, a password reset link will be sent."
+        );
+    }
+    @GetMapping("/reset-password")
+    public ResponseEntity<String> validateResetToken(
+            @RequestParam String token) {
+
+        authService.validateResetToken(token);
+
+        return ResponseEntity.ok(
+                "Password reset token is valid. You can now reset your password."
+        );
+    }
+    @PostMapping("/reset-password")
+    public ResponseEntity<String> resetPassword(
+            @Valid @RequestBody ResetPasswordRequest request) {
+
+        authService.resetPassword(request);
+
+        return ResponseEntity.ok("Password reset successful");
+    }
+    @PostMapping("/oauth2/exchange")
+    public ResponseEntity<LoginResponse> exchangeOAuth2Code(
+            @Valid @RequestBody OAuth2ExchangeRequest request) {
+
+        return ResponseEntity.ok(
+                authCodeService.exchangeAuthCode(request.code())
+        );
+    }
+    @GetMapping("/me")
+    public UserProfileResponse getCurrentUser(
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        return userService.getCurrentUserProfile(
+                userDetails.getUsername()
         );
     }
 

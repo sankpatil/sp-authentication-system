@@ -90,6 +90,10 @@ public class UserService {
                 passwordEncoder.encode(request.newPassword())
         );
 
+        user.setTokenVersion(
+                (user.getTokenVersion() == null ? 0 : user.getTokenVersion()) + 1
+        );
+
         userRepository.save(user);
 
         List<RefreshToken> activeRefreshTokens =

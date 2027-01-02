@@ -1,8 +1,8 @@
 package com.sp.secureauth.mapper;
 
-import com.sp.secureauth.dto.AuthResponse;
-import com.sp.secureauth.dto.LoginResponse;
-import com.sp.secureauth.dto.RegisterRequest;
+import com.sp.secureauth.dto.response.AuthResponse;
+import com.sp.secureauth.dto.response.LoginResponse;
+import com.sp.secureauth.dto.request.RegisterRequest;
 import com.sp.secureauth.entity.User;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
@@ -13,6 +13,7 @@ public interface UserMapper {
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "role", ignore = true)
     @Mapping(target = "enabled", ignore = true)
+    @Mapping(target = "tokenVersion", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     User toEntity(RegisterRequest request);
 

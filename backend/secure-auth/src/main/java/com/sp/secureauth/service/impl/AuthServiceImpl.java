@@ -1,8 +1,12 @@
 package com.sp.secureauth.service.impl;
 
 import com.sp.secureauth.config.JwtProperties;
-import com.sp.secureauth.dto.*;
+import com.sp.secureauth.dto.request.*;
+import com.sp.secureauth.dto.response.AuthResponse;
+import com.sp.secureauth.dto.response.LoginResponse;
+import com.sp.secureauth.dto.response.RefreshTokenResponse;
 import com.sp.secureauth.entity.EmailVerificationToken;
+import com.sp.secureauth.entity.PasswordResetToken;
 import com.sp.secureauth.entity.RefreshToken;
 import com.sp.secureauth.entity.RevokedToken;
 import com.sp.secureauth.entity.User;
@@ -15,14 +19,17 @@ import com.sp.secureauth.security.JwtService;
 import com.sp.secureauth.service.AuthService;
 import com.sp.secureauth.service.EmailSendingService;
 import com.sp.secureauth.service.EmailVerificationService;
+import com.sp.secureauth.service.PasswordResetService;
 import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +52,11 @@ public class AuthServiceImpl implements AuthService {
     private final JwtProperties jwtProperties;
     private final EmailVerificationService emailVerificationService;
     private final EmailSendingService emailSendingService;
+    private final PasswordResetService passwordResetService;
+
+    @Value("${app.base-url}")
+    private String appBaseUrl;
+
     @Override
     @Transactional
     public AuthResponse register(RegisterRequest request) {
@@ -61,9 +73,9 @@ public class AuthServiceImpl implements AuthService {
         User savedUser = userRepository.save(user);
         EmailVerificationToken verificationToken =
                 emailVerificationService.generateToken(savedUser);
-        String token = verificationToken.getToken();
+        String token = verificationToken.getPlainToken();
         String verificationLink =
-                "http://localhost:8080/api/v1/auth/verify-email?token=" + token;
+                appBaseUrl + "/api/v1/auth/verify-email?token=" + token;
         emailSendingService.sendVerificationEmail(
                 savedUser.getEmail(),
                 verificationLink
@@ -83,11 +95,34 @@ public class AuthServiceImpl implements AuthService {
         User user = userRepository.findByEmail(request.getEmail())
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
 
+        return buildLoginResponse(user);
+    }
+
+    @Override
+    @Transactional
+    public LoginResponse oauth2Login(String email) {
+
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+
+        if (!user.isEnabled()) {
+            throw new DisabledException("Your account is disabled");
+        }
+
+        return buildLoginResponse(user);
+    }
+
+    private LoginResponse buildLoginResponse(User user) {
+
+        int tokenVersion = user.getTokenVersion() == null
+                ? 0
+                : user.getTokenVersion();
+
         String accessToken =
-                jwtService.generateAccessToken(user.getEmail());
+                jwtService.generateAccessToken(user.getEmail(), tokenVersion);
 
         String refreshToken =
-                jwtService.generateRefreshToken(user.getEmail());
+                jwtService.generateRefreshToken(user.getEmail(), tokenVersion);
 
         saveRefreshToken(refreshToken, user);
 
@@ -129,13 +164,24 @@ public class AuthServiceImpl implements AuthService {
             throw new BadCredentialsException("Refresh token expired");
         }
 
-        String newAccessToken = jwtService.generateAccessToken(email);
-        String newRefreshToken = jwtService.generateRefreshToken(email);
+        User tokenOwner = storedToken.getUser();
 
-        storedToken.setRevoked(true);
-        refreshTokenRepository.save(storedToken);
+        int tokenVersion = tokenOwner.getTokenVersion() == null
+                ? 0
+                : tokenOwner.getTokenVersion();
 
-        saveRefreshToken(newRefreshToken, storedToken.getUser());
+        String newAccessToken =
+                jwtService.generateAccessToken(email, tokenVersion);
+        String newRefreshToken =
+                jwtService.generateRefreshToken(email, tokenVersion);
+
+        // Atomic rotation: only one concurrent request can revoke
+        // this token; a replayed token loses the race and is rejected
+        if (refreshTokenRepository.revokeIfActive(storedToken.getId()) != 1) {
+            throw new BadCredentialsException("Invalid refresh token");
+        }
+
+        saveRefreshToken(newRefreshToken, tokenOwner);
 
         return new RefreshTokenResponse(
                 newAccessToken,
@@ -145,8 +191,10 @@ public class AuthServiceImpl implements AuthService {
     }
 
     private void saveRefreshToken(String token, User user) {
-        refreshTokenRepository.deleteAllByUserId(user.getId());
-
+        // Per-session strategy: a new login creates an additional
+        // refresh token without invalidating tokens on other devices.
+        // Rotation revokes only the presented token; password
+        // change/reset revokes all of the user's tokens.
         RefreshToken refreshToken = new RefreshToken();
         refreshToken.setToken(token);
         refreshToken.setUser(user);
@@ -188,9 +236,7 @@ public class AuthServiceImpl implements AuthService {
             throw new BadCredentialsException("Invalid refresh token");
         }
 
-        storedToken.setRevoked(true);
-        refreshTokenRepository.save(storedToken);
-
+        // ---- validate access token before any DB mutation ----
         String accessEmail;
         String accessTokenType;
         try {
@@ -212,6 +258,11 @@ public class AuthServiceImpl implements AuthService {
             throw new BadCredentialsException("Invalid access token");
         }
 
+        // ---- all validations passed; now mutate state ----
+        if (refreshTokenRepository.revokeIfActive(storedToken.getId()) != 1) {
+            throw new BadCredentialsException("Invalid refresh token");
+        }
+
         revokeAccessToken(accessToken);
     }
 
@@ -231,15 +282,87 @@ public class AuthServiceImpl implements AuthService {
         EmailVerificationToken verificationToken =
                 emailVerificationService.generateToken(user);
 
-        String token = verificationToken.getToken();
+        String token = verificationToken.getPlainToken();
 
         String verificationLink =
-                "http://localhost:8080/api/v1/auth/verify-email?token=" + token;
+                appBaseUrl + "/api/v1/auth/verify-email?token=" + token;
 
         emailSendingService.sendVerificationEmail(
                 user.getEmail(),
                 verificationLink
         );
+    }
+
+    @Override
+    @Transactional
+    public void forgotPassword(ForgotPasswordRequest request) {
+
+        userRepository.findByEmail(request.email())
+                .ifPresent(user -> {
+
+                    PasswordResetToken resetToken =
+                            passwordResetService.generateToken(user);
+
+                    String token = resetToken.getPlainToken();
+
+                    String resetLink =
+                            appBaseUrl + "/api/v1/auth/reset-password?token="
+                                    + token;
+
+                    emailSendingService.sendPasswordResetEmail(
+                            user.getEmail(),
+                            resetLink
+                    );
+                });
+    }
+
+    @Override
+    public void validateResetToken(String token) {
+
+        PasswordResetToken resetToken =
+                passwordResetService.getToken(token);
+
+        if (passwordResetService.isTokenExpired(resetToken)) {
+            throw new IllegalArgumentException(
+                    "Password reset token has expired"
+            );
+        }
+    }
+
+    @Override
+    @Transactional
+    public void resetPassword(ResetPasswordRequest request) {
+
+        PasswordResetToken resetToken =
+                passwordResetService.getToken(request.token());
+
+        if (passwordResetService.isTokenExpired(resetToken)) {
+            throw new IllegalArgumentException(
+                    "Password reset token has expired"
+            );
+        }
+
+        User user = resetToken.getUser();
+
+        user.setPassword(
+                passwordEncoder.encode(request.newPassword())
+        );
+
+        user.setTokenVersion(
+                (user.getTokenVersion() == null ? 0 : user.getTokenVersion()) + 1
+        );
+
+        userRepository.save(user);
+
+        refreshTokenRepository.deleteAllByUserId(user.getId());
+
+        // Atomically consume the token - a concurrent request that
+        // already consumed it causes this transaction to roll back
+        if (!passwordResetService.consumeToken(resetToken)) {
+            throw new IllegalArgumentException(
+                    "Invalid password reset token"
+            );
+        }
     }
 
     private void revokeAccessToken(String token) {

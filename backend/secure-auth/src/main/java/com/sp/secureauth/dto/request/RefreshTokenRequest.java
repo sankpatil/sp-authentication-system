@@ -1,4 +1,4 @@
-package com.sp.secureauth.dto;
+package com.sp.secureauth.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
 

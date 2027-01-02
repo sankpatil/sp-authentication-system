@@ -34,6 +34,9 @@ public class User {
     @Column(nullable = false)
     private UserRole role;
 
+    @Column
+    private Integer tokenVersion = 0;
+
     @Column(nullable = false)
     private boolean enabled = false;
 

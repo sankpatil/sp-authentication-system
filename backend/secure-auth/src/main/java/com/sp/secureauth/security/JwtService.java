@@ -24,7 +24,7 @@ public class JwtService {
 
         return Keys.hmacShaKeyFor(keyBytes);
     }
-    public String generateAccessToken(String email) {
+    public String generateAccessToken(String email, int tokenVersion) {
 
         Date issuedAt = new Date();
         Date expiration = new Date(
@@ -34,12 +34,13 @@ public class JwtService {
         return Jwts.builder()
                 .subject(email)
                 .claim("token_type", "access")
+                .claim("tv", tokenVersion)
                 .issuedAt(issuedAt)
                 .expiration(expiration)
                 .signWith(getSigningKey())
                 .compact();
     }
-    public String generateRefreshToken(String email) {
+    public String generateRefreshToken(String email, int tokenVersion) {
 
         Date issuedAt = new Date();
 
@@ -50,6 +51,7 @@ public class JwtService {
         return Jwts.builder()
                 .subject(email)
                 .claim("token_type", "refresh")
+                .claim("tv", tokenVersion)
                 .issuedAt(issuedAt)
                 .expiration(expiration)
                 .signWith(getSigningKey())
@@ -88,8 +90,31 @@ public class JwtService {
 
         return email.equals(userDetails.getUsername())
                 && "access".equals(extractTokenType(token))
+                && isTokenVersionValid(token, userDetails)
                 && !isTokenExpired(token)
                 && userDetails.isEnabled();
+    }
+
+    private boolean isTokenVersionValid(
+            String token,
+            UserDetails userDetails) {
+
+        // Fail closed: only CustomUserDetails carries the token
+        // version. Any other UserDetails implementation cannot
+        // prove the token version, so the token is rejected.
+        if (!(userDetails instanceof CustomUserDetails customUserDetails)) {
+            return false;
+        }
+
+        Integer tokenVersion = extractClaim(
+                token,
+                claims -> claims.get("tv", Integer.class)
+        );
+
+        return java.util.Objects.equals(
+                tokenVersion,
+                customUserDetails.getTokenVersion()
+        );
     }
     private boolean isTokenExpired(String token) {
 
@@ -107,6 +132,7 @@ public class JwtService {
 
         return email.equals(userDetails.getUsername())
                 && "refresh".equals(extractTokenType(token))
+                && isTokenVersionValid(token, userDetails)
                 && !isTokenExpired(token)
                 && userDetails.isEnabled();
     }

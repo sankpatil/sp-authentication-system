@@ -20,6 +20,11 @@ public class EmailVerificationToken {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    // Column stores the SHA-256 hash; plainToken carries the
+    // raw value only in-memory so callers can build the email link
+    @Transient
+    private String plainToken;
+
     @Column(nullable = false, unique = true)
     private String token;
 

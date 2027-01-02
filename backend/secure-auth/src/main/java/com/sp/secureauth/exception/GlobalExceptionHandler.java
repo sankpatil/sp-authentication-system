@@ -4,8 +4,10 @@ import com.sp.secureauth.dto.response.ErrorResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -60,6 +62,59 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .badRequest()
                 .body(buildResponse(HttpStatus.BAD_REQUEST, message, request));
+    }
+
+    @ExceptionHandler(UsernameNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleUserNotFound(
+            UsernameNotFoundException ex,
+            HttpServletRequest request) {
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(buildResponse(HttpStatus.NOT_FOUND, "User not found", request));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> handleDataIntegrity(
+            DataIntegrityViolationException ex,
+            HttpServletRequest request) {
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(buildResponse(HttpStatus.CONFLICT,
+                        "A record with the same unique value already exists",
+                        request));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ErrorResponse> handleUnexpected(
+            Exception ex,
+            HttpServletRequest request) {
+
+        // Spring MVC exceptions (404, 405, 415, 400 ...) implement
+        // org.springframework.web.ErrorResponse - preserve their
+        // status code instead of masking everything as 500
+        if (ex instanceof org.springframework.web.ErrorResponse springError) {
+            int statusCode = springError.getStatusCode().value();
+            HttpStatus status = HttpStatus.resolve(statusCode);
+
+            if (status != null && status.is4xxClientError()) {
+                String message = springError.getBody() != null
+                        && springError.getBody().getDetail() != null
+                        ? springError.getBody().getDetail()
+                        : status.getReasonPhrase();
+
+                return ResponseEntity
+                        .status(status)
+                        .body(buildResponse(status, message, request));
+            }
+        }
+
+        // Never expose internal exception details to clients
+        return ResponseEntity
+                .status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(buildResponse(HttpStatus.INTERNAL_SERVER_ERROR,
+                        "An unexpected error occurred", request));
     }
 
     private ErrorResponse buildResponse(
